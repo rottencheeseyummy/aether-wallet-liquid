@@ -39,7 +39,8 @@ fun QrisHubScreen(
     onPayQris: (ParsedQris, Long, String) -> Unit,
     onSaveOrderKuotaConfig: (OrderKuotaConfig) -> Unit,
     onTestOrderKuota: () -> Unit,
-    onCopySensitive: (String, String) -> Unit
+    onCopySensitive: (String, String) -> Unit,
+    onSaveQrisToGallery: () -> Unit
 ) {
     val p = LocalAetherPalette.current
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab) }
@@ -134,7 +135,8 @@ fun QrisHubScreen(
                     onPollNow = onPollNow,
                     onSimulateSandboxPaid = onSimulateSandboxPaid,
                     onCancelDeposit = onCancelDeposit,
-                    onCopySensitive = onCopySensitive
+                    onCopySensitive = onCopySensitive,
+                    onSaveQrisToGallery = onSaveQrisToGallery
                 )
             }
 
@@ -169,7 +171,8 @@ private fun DepositOrderKuotaSection(
     onPollNow: () -> Unit,
     onSimulateSandboxPaid: () -> Unit,
     onCancelDeposit: () -> Unit,
-    onCopySensitive: (String, String) -> Unit
+    onCopySensitive: (String, String) -> Unit,
+    onSaveQrisToGallery: () -> Unit
 ) {
     val p = LocalAetherPalette.current
     val active = state.activeDeposit
@@ -326,10 +329,10 @@ private fun DepositOrderKuotaSection(
             if (active.status == DepositStatus.AWAITING_PAYMENT) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     LiquidPillButton(
-                        text = if (isPolling) "Mengecek..." else "Cek Mutasi",
+                        text = if (isPolling) "Cek..." else "Cek Mutasi",
                         icon = Icons.Rounded.Sync,
                         primary = false,
                         enabled = !isPolling,
@@ -337,12 +340,28 @@ private fun DepositOrderKuotaSection(
                         modifier = Modifier.weight(1f)
                     )
                     LiquidPillButton(
-                        text = "Copy QRIS",
-                        icon = Icons.Rounded.ContentCopy,
+                        text = "Simpan Galeri",
+                        icon = Icons.Rounded.Download,
                         primary = false,
-                        onClick = { onCopySensitive("QRIS Payload", active.dynamicQrisPayload) },
+                        onClick = onSaveQrisToGallery,
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GlassBadge(
+                        text = "Screenshot Diizinkan di Halaman Ini",
+                        color = p.positive
+                    )
+                    TextButton(onClick = { onCopySensitive("QRIS Payload", active.dynamicQrisPayload) }) {
+                        Text("Copy String", color = p.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
 
                 if (state.orderKuotaConfig.sandboxMode) {

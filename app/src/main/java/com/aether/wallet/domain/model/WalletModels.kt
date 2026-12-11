@@ -86,7 +86,9 @@ data class GhostCard(
     val lockedMerchant: String? = null,
     val isFrozen: Boolean = false,
     val isBurned: Boolean = false,
-    val createdAtMillis: Long
+    val createdAtMillis: Long,
+    val isRealLinkedCard: Boolean = false,
+    val staticCvv: String? = null
 )
 
 @Serializable

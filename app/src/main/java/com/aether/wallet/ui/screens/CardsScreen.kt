@@ -34,7 +34,8 @@ import kotlinx.coroutines.delay
 @Composable
 fun CardsScreen(
     state: WalletState,
-    onCreateCard: (String, GhostCardMode, Long, String?) -> Unit,
+    onCreateCard: (String, GhostCardMode, Long, String?, Boolean) -> Unit,
+    onLinkRealCard: (String, String, String, String, Long) -> Unit,
     onToggleFreeze: (String) -> Unit,
     onDeleteCard: (String) -> Unit,
     onChargeCard: (String, String, Long) -> Unit,
@@ -44,7 +45,6 @@ fun CardsScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var testChargeTarget by remember { mutableStateOf<GhostCard?>(null) }
 
-    // Ticker for TOTP rotating dynamic CVV countdown
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -68,14 +68,14 @@ fun CardsScreen(
             ) {
                 Column {
                     Text(
-                        text = "GHOST CARDS",
+                        text = "GHOST & VAULT CARDS",
                         color = p.textMuted,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 2.2.sp
                     )
                     Text(
-                        text = "Kartu Virtual Sekali Pakai",
+                        text = "Kartu Virtual & Brankas",
                         color = p.textPrimary,
                         fontSize = 21.sp,
                         fontWeight = FontWeight.Bold
@@ -83,7 +83,7 @@ fun CardsScreen(
                 }
 
                 LiquidPillButton(
-                    text = "Buat",
+                    text = "Tambah",
                     icon = Icons.Rounded.Add,
                     onClick = { showCreateDialog = true }
                 )
@@ -92,18 +92,21 @@ fun CardsScreen(
 
         item {
             LiquidGlassCard(cornerRadius = 22.dp, contentPadding = PaddingValues(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.Top) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoFixHigh,
+                        imageVector = Icons.Rounded.Info,
                         contentDescription = null,
                         tint = p.accent,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "CVV dinamis berotasi tiap 5 menit (HMAC-TOTP). Kartu Burner otomatis hangus setelah 1x transaksi.",
+                        text = "Kartu Virtual (SIM) dibuat lokal untuk simulasi Burner/Merchant Lock & CVV rotasi 5 menit (tidak terdaftar di jaringan bank/Stripe). Untuk transaksi situs asli, simpan kartu Debit/Kredit/VCC resmi Anda lewat menu 'Kartu Asli / VCC' (terenkripsi Keystore AES-256-GCM).",
                         color = p.textSecondary,
-                        fontSize = 12.sp
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
                     )
                 }
             }
@@ -113,14 +116,14 @@ fun CardsScreen(
             item {
                 LiquidGlassCard(cornerRadius = 26.dp) {
                     Text(
-                        text = "Belum ada Ghost Card aktif.",
+                        text = "Belum ada kartu aktif.",
                         color = p.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Buat kartu burner untuk checkout aman atau merchant-locked card untuk langganan SaaS.",
+                        text = "Tap Tambah untuk membuat kartu simulasi atau menyimpan kartu VCC/bank resmi Anda di brankas terenkripsi.",
                         color = p.textMuted,
                         fontSize = 12.sp
                     )
@@ -141,10 +144,14 @@ fun CardsScreen(
     }
 
     if (showCreateDialog) {
-        CreateGhostCardDialog(
+        CreateOrLinkCardDialog(
             onDismiss = { showCreateDialog = false },
-            onConfirm = { label, mode, limit, merchant ->
-                onCreateCard(label, mode, limit, merchant)
+            onCreateVirtual = { label, mode, limit, merchant, useVisa ->
+                onCreateCard(label, mode, limit, merchant, useVisa)
+                showCreateDialog = false
+            },
+            onLinkReal = { label, pan, exp, cvv, limit ->
+                onLinkRealCard(label, pan, exp, cvv, limit)
                 showCreateDialog = false
             }
         )
@@ -173,19 +180,25 @@ private fun GhostCardGlassItem(
 ) {
     val p = LocalAetherPalette.current
     var revealDetails by remember(card.id) { mutableStateOf(false) }
+    val network = remember(card.pan) { CardGenerator.detectNetwork(card.pan) }
     val (dynamicCvv, remainingSec) = remember(card.cvvSeed, nowMillis / 1000L) {
         CardGenerator.computeRotatingCvv(card.cvvSeed, nowMillis)
     }
 
-    val modeLabel = when (card.mode) {
-        GhostCardMode.SINGLE_USE_BURNER -> "BURNER 1X"
-        GhostCardMode.MERCHANT_LOCKED -> "MERCHANT LOCK"
-        GhostCardMode.BUDGET_CAPPED -> "BUDGET CAP"
+    val modeLabel = if (card.isRealLinkedCard) {
+        "VAULT · $network"
+    } else {
+        when (card.mode) {
+            GhostCardMode.SINGLE_USE_BURNER -> "SIM · BURNER 1X"
+            GhostCardMode.MERCHANT_LOCKED -> "SIM · MERCHANT"
+            GhostCardMode.BUDGET_CAPPED -> "SIM · $network"
+        }
     }
 
     val statusColor = when {
         card.isBurned -> p.negative
         card.isFrozen -> p.warning
+        card.isRealLinkedCard -> p.accent
         else -> p.positive
     }
 
@@ -221,9 +234,16 @@ private fun GhostCardGlassItem(
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
-                card.lockedMerchant?.let {
-                    Text("Terkunci: $it", color = p.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                }
+                Text(
+                    text = when {
+                        card.isRealLinkedCard -> "$network · Disimpan di Keystore AES-256-GCM"
+                        card.lockedMerchant != null -> "Terkunci: ${card.lockedMerchant} · $network"
+                        else -> "$network · Local Sandbox Card"
+                    },
+                    color = p.accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
             GlassBadge(
                 text = when {
@@ -260,9 +280,16 @@ private fun GhostCardGlassItem(
                 Text(card.expiry, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
             Column {
-                Text("ROTATING CVV", color = p.textMuted, fontSize = 9.sp, letterSpacing = 1.sp)
                 Text(
-                    text = if (revealDetails && !card.isBurned) {
+                    text = if (card.isRealLinkedCard) "CVV / CVC" else "ROTATING CVV",
+                    color = p.textMuted,
+                    fontSize = 9.sp,
+                    letterSpacing = 1.sp
+                )
+                Text(
+                    text = if (card.isRealLinkedCard) {
+                        if (revealDetails) (card.staticCvv ?: "•••") else "•••"
+                    } else if (revealDetails && !card.isBurned) {
                         "$dynamicCvv · ${Formatters.formatCountdown(remainingSec.toLong())}"
                     } else {
                         "••• · ${Formatters.formatCountdown(remainingSec.toLong())}"
@@ -321,9 +348,9 @@ private fun GhostCardGlassItem(
                 modifier = Modifier.weight(1f)
             )
             SmallCardAction(
-                label = "Uji Bayar",
-                icon = Icons.Rounded.Bolt,
-                onClick = onTestCharge,
+                label = if (card.isRealLinkedCard) "Hapus" else "Uji Bayar",
+                icon = if (card.isRealLinkedCard) Icons.Rounded.DeleteOutline else Icons.Rounded.Bolt,
+                onClick = if (card.isRealLinkedCard) onDelete else onTestCharge,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -361,65 +388,158 @@ private fun SmallCardAction(
 }
 
 @Composable
-private fun CreateGhostCardDialog(
+private fun CreateOrLinkCardDialog(
     onDismiss: () -> Unit,
-    onConfirm: (String, GhostCardMode, Long, String?) -> Unit
+    onCreateVirtual: (String, GhostCardMode, Long, String?, Boolean) -> Unit,
+    onLinkReal: (String, String, String, String, Long) -> Unit
 ) {
     val p = LocalAetherPalette.current
+    var tab by remember { mutableIntStateOf(0) } // 0 = Virtual Sim, 1 = Link Real Card/VCC
+
     var label by remember { mutableStateOf("") }
     var limit by remember { mutableStateOf("500000") }
     var merchant by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf(GhostCardMode.SINGLE_USE_BURNER) }
+    var useVisa by remember { mutableStateOf(true) }
+
+    var realPan by remember { mutableStateOf("") }
+    var realExp by remember { mutableStateOf("") }
+    var realCvv by remember { mutableStateOf("") }
+    val panValid = remember(realPan) { realPan.length >= 13 && CardGenerator.isValidLuhn(realPan) }
+    val panNetwork = remember(realPan) { CardGenerator.detectNetwork(realPan) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = p.backgroundSecondary,
-        title = { Text("Terbitkan Ghost Card", color = p.textPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("Tambah Kartu", color = p.textPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = label,
-                    onValueChange = { label = it },
-                    label = { Text("Nama Kartu (mis. Netflix / Checkout)") },
-                    singleLine = true,
-                    colors = glassTextFieldColors(),
-                    shape = RoundedCornerShape(14.dp)
-                )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        GhostCardMode.SINGLE_USE_BURNER to "Burner 1x",
-                        GhostCardMode.MERCHANT_LOCKED to "Merchant",
-                        GhostCardMode.BUDGET_CAPPED to "Budget"
-                    ).forEach { (m, txt) ->
-                        val active = mode == m
+                    listOf(0 to "Virtual Sim", 1 to "Kartu Asli / VCC").forEach { (idx, title) ->
+                        val active = tab == idx
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (active) p.accentSoft else p.glassFillBottom)
                                 .border(0.8.dp, if (active) p.accent else p.divider, RoundedCornerShape(10.dp))
-                                .clickable { mode = m }
+                                .clickable { tab = idx }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(txt, color = if (active) p.accent else p.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(title, color = if (active) p.accent else p.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
-                if (mode == GhostCardMode.MERCHANT_LOCKED) {
+
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text(if (tab == 0) "Nama Kartu (mis. Checkout)" else "Label (mis. Jenius / Jago VCC)") },
+                    singleLine = true,
+                    colors = glassTextFieldColors(),
+                    shape = RoundedCornerShape(14.dp)
+                )
+
+                if (tab == 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(true to "VISA", false to "MASTERCARD").forEach { (isV, lbl) ->
+                            val active = useVisa == isV
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (active) p.accentSoft else p.glassFillBottom)
+                                    .border(0.8.dp, if (active) p.accent else p.divider, RoundedCornerShape(10.dp))
+                                    .clickable { useVisa = isV }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(lbl, color = if (active) p.accent else p.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            GhostCardMode.SINGLE_USE_BURNER to "Burner 1x",
+                            GhostCardMode.MERCHANT_LOCKED to "Merchant",
+                            GhostCardMode.BUDGET_CAPPED to "Budget"
+                        ).forEach { (m, txt) ->
+                            val active = mode == m
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (active) p.accentSoft else p.glassFillBottom)
+                                    .border(0.8.dp, if (active) p.accent else p.divider, RoundedCornerShape(10.dp))
+                                    .clickable { mode = m }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(txt, color = if (active) p.accent else p.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    if (mode == GhostCardMode.MERCHANT_LOCKED) {
+                        OutlinedTextField(
+                            value = merchant,
+                            onValueChange = { merchant = it },
+                            label = { Text("Merchant Diizinkan (mis. Netflix)") },
+                            singleLine = true,
+                            colors = glassTextFieldColors(),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                    }
+                } else {
                     OutlinedTextField(
-                        value = merchant,
-                        onValueChange = { merchant = it },
-                        label = { Text("Merchant Diizinkan (mis. Netflix)") },
+                        value = realPan,
+                        onValueChange = { realPan = it.filter { c -> c.isDigit() }.take(19) },
+                        label = { Text("Nomor Kartu 16-Digit ($panNetwork)") },
+                        supportingText = {
+                            if (realPan.length >= 13) {
+                                Text(
+                                    text = if (panValid) "Luhn Valid · $panNetwork" else "Checksum Luhn tidak valid",
+                                    color = if (panValid) p.positive else p.negative,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         colors = glassTextFieldColors(),
                         shape = RoundedCornerShape(14.dp)
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = realExp,
+                            onValueChange = { raw ->
+                                val d = raw.filter { it.isDigit() }.take(4)
+                                realExp = if (d.length > 2) "${d.take(2)}/${d.drop(2)}" else d
+                            },
+                            label = { Text("MM/YY") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = glassTextFieldColors(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = realCvv,
+                            onValueChange = { realCvv = it.filter { c -> c.isDigit() }.take(4) },
+                            label = { Text("CVV") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = glassTextFieldColors(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
+
                 OutlinedTextField(
                     value = limit,
                     onValueChange = { limit = it.filter { c -> c.isDigit() }.take(10) },
-                    label = { Text("Batas Limit (IDR)") },
+                    label = { Text("Batas Budget Tracking (IDR)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     colors = glassTextFieldColors(),
@@ -429,9 +549,14 @@ private fun CreateGhostCardDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                onConfirm(label, mode, limit.toLongOrNull() ?: 500_000L, merchant)
+                val lim = limit.toLongOrNull() ?: 500_000L
+                if (tab == 0) {
+                    onCreateVirtual(label, mode, lim, merchant, useVisa)
+                } else {
+                    onLinkReal(label, realPan, realExp, realCvv, lim)
+                }
             }) {
-                Text("Terbitkan", color = p.accent, fontWeight = FontWeight.Bold)
+                Text(if (tab == 0) "Terbitkan" else "Simpan Vault", color = p.accent, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
@@ -459,7 +584,7 @@ private fun TestCardChargeDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Uji proteksi Merchant Lock, Limit Cap, dan Auto-Burn secara langsung.",
+                    text = "Uji proteksi Merchant Lock, Limit Cap, dan Auto-Burn secara langsung di dalam Aether.",
                     color = p.textSecondary,
                     fontSize = 12.sp
                 )

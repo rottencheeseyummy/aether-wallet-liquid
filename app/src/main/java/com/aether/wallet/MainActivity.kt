@@ -60,10 +60,13 @@ class MainActivity : FragmentActivity() {
             val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
             val toast by viewModel.toastMessage.collectAsStateWithLifecycle()
             val isPolling by viewModel.isPollingDeposit.collectAsStateWithLifecycle()
+            var currentRoute by remember { mutableStateOf("home") }
 
-            // Dynamically sync FLAG_SECURE & System Bar Icon contrast
-            LaunchedEffect(state.settings.flagSecureEnabled) {
-                if (state.settings.flagSecureEnabled) {
+            // Dynamic FLAG_SECURE: Allow screenshots ONLY on the QRIS page so users can pay via Gallery,
+            // while strictly blocking screenshots on Lock Screen, Home, Ghost Cards, Vaults & Shield!
+            val shouldBlockScreenshots = state.settings.flagSecureEnabled && (!auth.isUnlocked || currentRoute != "qris")
+            LaunchedEffect(shouldBlockScreenshots) {
+                if (shouldBlockScreenshots) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -102,7 +105,9 @@ class MainActivity : FragmentActivity() {
                                 state = state,
                                 auth = auth,
                                 telemetry = telemetry,
-                                isPolling = isPolling
+                                isPolling = isPolling,
+                                currentRoute = currentRoute,
+                                onRouteChange = { currentRoute = it }
                             )
                         }
                     }
@@ -187,9 +192,10 @@ private fun MainWalletShell(
     state: com.aether.wallet.domain.model.WalletState,
     auth: com.aether.wallet.ui.viewmodel.AuthUiState,
     telemetry: com.aether.wallet.domain.model.SecurityTelemetry?,
-    isPolling: Boolean
+    isPolling: Boolean,
+    currentRoute: String,
+    onRouteChange: (String) -> Unit
 ) {
-    var currentRoute by remember { mutableStateOf("home") }
     var qrisInitialTab by remember { mutableIntStateOf(0) }
     var vaultInitialTab by remember { mutableIntStateOf(0) }
 
@@ -211,18 +217,18 @@ private fun MainWalletShell(
                     telemetry = telemetry,
                     onNavigateDeposit = {
                         qrisInitialTab = 0
-                        currentRoute = "qris"
+                        onRouteChange("qris")
                     },
                     onNavigateScan = {
                         qrisInitialTab = 1
-                        currentRoute = "qris"
+                        onRouteChange("qris")
                     },
                     onNavigateTransfer = {
                         vaultInitialTab = 1
-                        currentRoute = "vaults"
+                        onRouteChange("vaults")
                     },
-                    onNavigateCards = { currentRoute = "cards" },
-                    onNavigateSecurity = { currentRoute = "shield" },
+                    onNavigateCards = { onRouteChange("cards") },
+                    onNavigateSecurity = { onRouteChange("shield") },
                     onToggleStealth = { viewModel.toggleStealthBalances() },
                     onToggleTheme = { viewModel.toggleTheme() },
                     onCycleCurrency = { viewModel.cycleSecondaryCurrency() },
@@ -240,12 +246,14 @@ private fun MainWalletShell(
                     onPayQris = { parsed, amt, note -> viewModel.payParsedQris(parsed, amt, note) },
                     onSaveOrderKuotaConfig = { viewModel.updateOrderKuotaConfig(it) },
                     onTestOrderKuota = { viewModel.testOrderKuotaConnection() },
-                    onCopySensitive = { lbl, secret -> viewModel.copySensitiveToClipboard(lbl, secret) }
+                    onCopySensitive = { lbl, secret -> viewModel.copySensitiveToClipboard(lbl, secret) },
+                    onSaveQrisToGallery = { viewModel.saveActiveQrisToGallery() }
                 )
 
                 "cards" -> CardsScreen(
                     state = state,
-                    onCreateCard = { lbl, mode, lim, merch -> viewModel.createGhostCard(lbl, mode, lim, merch) },
+                    onCreateCard = { lbl, mode, lim, merch, visa -> viewModel.createGhostCard(lbl, mode, lim, merch, visa) },
+                    onLinkRealCard = { lbl, pan, exp, cvv, lim -> viewModel.linkRealVaultCard(lbl, pan, exp, cvv, lim) },
                     onToggleFreeze = { viewModel.toggleGhostCardFreeze(it) },
                     onDeleteCard = { viewModel.deleteGhostCard(it) },
                     onChargeCard = { id, merch, amt -> viewModel.chargeGhostCard(id, merch, amt) },
@@ -286,7 +294,7 @@ private fun MainWalletShell(
         LiquidGlassNavBar(
             tabs = tabs,
             selectedRoute = currentRoute,
-            onSelect = { currentRoute = it },
+            onSelect = { onRouteChange(it) },
             modifier = Modifier.align(Alignment.BottomCenter)
         )
     }

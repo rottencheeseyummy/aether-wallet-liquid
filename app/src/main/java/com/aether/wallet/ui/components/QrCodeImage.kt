@@ -1,7 +1,11 @@
 package com.aether.wallet.ui.components
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -85,13 +89,13 @@ fun QrisQrCodeCard(
     }
 }
 
-private fun generateQrBitmap(content: String, sizePx: Int): Bitmap? {
+fun generateQrBitmap(content: String, sizePx: Int): Bitmap? {
     if (content.isBlank()) return null
     return try {
         val hints = mapOf(
             EncodeHintType.CHARACTER_SET to "UTF-8",
             EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
-            EncodeHintType.MARGIN to 1
+            EncodeHintType.MARGIN to 2
         )
         val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
         val pixels = IntArray(sizePx * sizePx)
@@ -107,4 +111,63 @@ private fun generateQrBitmap(content: String, sizePx: Int): Bitmap? {
     } catch (_: Exception) {
         null
     }
+}
+
+/**
+ * Renders a high-resolution standalone QRIS PNG card ready to save directly into Android Gallery
+ * for instant scanning in BCA Mobile / GoPay / Dana / OVO / ShopeePay.
+ */
+fun renderExportableQrisCardBitmap(
+    payload: String,
+    merchantLabel: String,
+    amountLabel: String
+): Bitmap? {
+    val qr = generateQrBitmap(payload, 760) ?: return null
+    val width = 960
+    val height = 1180
+    val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(out)
+    canvas.drawColor(AndroidColor.WHITE)
+
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor("#E2E8F0")
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+    }
+    canvas.drawRoundRect(RectF(24f, 24f, width - 24f, height - 24f), 44f, 44f, borderPaint)
+
+    val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor("#0B1220")
+        textSize = 54f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    canvas.drawText("QRIS", 76f, 118f, titlePaint)
+
+    val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor("#64748B")
+        textSize = 32f
+        textAlign = Paint.Align.RIGHT
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    canvas.drawText("Aether · OrderKuota", width - 76f, 114f, subPaint)
+
+    canvas.drawBitmap(qr, (width - qr.width) / 2f, 165f, null)
+
+    val merchantPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor("#0F172A")
+        textSize = 42f
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    canvas.drawText(merchantLabel, width / 2f, 1005f, merchantPaint)
+
+    val amountPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.parseColor("#0284C7")
+        textSize = 52f
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    canvas.drawText(amountLabel, width / 2f, 1080f, amountPaint)
+
+    return out
 }

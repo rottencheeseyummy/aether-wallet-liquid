@@ -85,9 +85,13 @@ class SecurityEngineTest {
     @Test
     fun ghostCardGeneratesValidLuhnPanAndRotatingCvv() {
         repeat(20) {
-            val pan = CardGenerator.generateLuhnPan("539088")
-            assertEquals(16, pan.length)
-            assertTrue("PAN $pan must pass Luhn", CardGenerator.isValidLuhn(pan))
+            val visaPan = CardGenerator.generateLuhnPan(CardGenerator.VISA_VIRTUAL_BIN)
+            val mcPan = CardGenerator.generateLuhnPan(CardGenerator.MASTERCARD_VIRTUAL_BIN)
+            assertEquals(16, visaPan.length)
+            assertEquals("VISA", CardGenerator.detectNetwork(visaPan))
+            assertTrue("PAN $visaPan must pass Luhn", CardGenerator.isValidLuhn(visaPan))
+            assertEquals("MASTERCARD", CardGenerator.detectNetwork(mcPan))
+            assertTrue("PAN $mcPan must pass Luhn", CardGenerator.isValidLuhn(mcPan))
         }
 
         val seed = CardGenerator.generateCvvSeed()

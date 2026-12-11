@@ -4,9 +4,15 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Build
+import android.os.Environment
 import android.os.PersistableBundle
+import android.provider.MediaStore
+import com.aether.wallet.ui.components.Formatters
+import com.aether.wallet.ui.components.renderExportableQrisCardBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aether.wallet.data.orderkuota.MutasiFetchResult
@@ -460,6 +466,50 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         updateRealState { s -> s.copy(activeDeposit = null) }
     }
 
+    fun saveActiveQrisToGallery() {
+        val active = _walletState.value.activeDeposit ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val parsed = QrisEngine.parseQris(active.dynamicQrisPayload)
+                val bmp = renderExportableQrisCardBitmap(
+                    payload = active.dynamicQrisPayload,
+                    merchantLabel = parsed.merchantName,
+                    amountLabel = Formatters.formatIdr(active.totalAmountIdr)
+                ) ?: run {
+                    showToast("Gagal membuat gambar QRIS")
+                    return@launch
+                }
+
+                val resolver = getApplication<Application>().contentResolver
+                val fileName = "Aether_QRIS_${active.id}.png"
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/AetherQRIS")
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                }
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                if (uri == null) {
+                    showToast("Gagal menyimpan ke Galeri")
+                    return@launch
+                }
+                resolver.openOutputStream(uri)?.use { out ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    values.clear()
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                }
+                showToast("QRIS tersimpan di Galeri (Pictures/AetherQRIS)")
+            } catch (e: Exception) {
+                showToast("Gagal simpan QRIS: ${e.localizedMessage ?: "error"}")
+            }
+        }
+    }
+
     fun pollOrderKuotaNow() {
         viewModelScope.launch {
             checkPendingDepositOnce()
@@ -679,27 +729,74 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
         label: String,
         mode: GhostCardMode,
         limitIdr: Long,
-        lockedMerchant: String?
+        lockedMerchant: String?,
+        useVisaBin: Boolean = true
     ) {
         val cleanLabel = label.trim().ifBlank { "Aether Ghost Card" }
+        val bin = if (useVisaBin) CardGenerator.VISA_VIRTUAL_BIN else CardGenerator.MASTERCARD_VIRTUAL_BIN
         val card = GhostCard(
             id = "GC-${UUID.randomUUID().toString().take(6).uppercase()}",
             label = cleanLabel,
             mode = mode,
-            pan = CardGenerator.generateLuhnPan(
-                if (mode == GhostCardMode.SINGLE_USE_BURNER) "539099" else "539088"
-            ),
+            pan = CardGenerator.generateLuhnPan(bin),
             expiry = CardGenerator.generateExpiry(if (mode == GhostCardMode.SINGLE_USE_BURNER) 1 else 3),
             cvvSeed = CardGenerator.generateCvvSeed(),
             limitIdr = limitIdr.coerceAtLeast(10_000L),
             lockedMerchant = lockedMerchant?.trim()?.ifBlank { null },
-            createdAtMillis = System.currentTimeMillis()
+            createdAtMillis = System.currentTimeMillis(),
+            isRealLinkedCard = false
         )
         updateRealState { s ->
             val next = s.copy(ghostCards = listOf(card) + s.ghostCards)
             appendAudit(next, "Ghost Card Issued", "${card.label} (${card.mode.name})", AuditSeverity.INFO)
         }
         showToast("Ghost Card '${card.label}' diterbitkan")
+    }
+
+    fun linkRealVaultCard(
+        label: String,
+        rawPan: String,
+        expiry: String,
+        cvv: String,
+        limitIdr: Long
+    ) {
+        val cleanPan = rawPan.filter { it.isDigit() }
+        if (!CardGenerator.isValidLuhn(cleanPan)) {
+            showToast("Nomor kartu tidak valid (gagal cek Luhn). Periksa ulang digit kartu Anda.")
+            return
+        }
+        val cleanExp = expiry.trim()
+        if (!Regex("^(0[1-9]|1[0-2])/\\d{2}$").matches(cleanExp)) {
+            showToast("Format masa berlaku wajib MM/YY (contoh 08/28)")
+            return
+        }
+        val cleanCvv = cvv.filter { it.isDigit() }
+        if (cleanCvv.length !in 3..4) {
+            showToast("CVV/CVC wajib 3 atau 4 digit")
+            return
+        }
+        val card = GhostCard(
+            id = "VC-${UUID.randomUUID().toString().take(6).uppercase()}",
+            label = label.trim().ifBlank { "${CardGenerator.detectNetwork(cleanPan)} Vault Card" },
+            mode = GhostCardMode.BUDGET_CAPPED,
+            pan = cleanPan,
+            expiry = cleanExp,
+            cvvSeed = CardGenerator.generateCvvSeed(),
+            limitIdr = limitIdr.coerceAtLeast(100_000L),
+            createdAtMillis = System.currentTimeMillis(),
+            isRealLinkedCard = true,
+            staticCvv = cleanCvv
+        )
+        updateRealState { s ->
+            val next = s.copy(ghostCards = listOf(card) + s.ghostCards)
+            appendAudit(
+                next,
+                "Vault Card Linked",
+                "${CardGenerator.detectNetwork(cleanPan)} •••• ${cleanPan.takeLast(4)} disimpan terenkripsi AES-256-GCM.",
+                AuditSeverity.INFO
+            )
+        }
+        showToast("Kartu asli disimpan terenkripsi di Keystore Vault")
     }
 
     fun toggleGhostCardFreeze(cardId: String) {

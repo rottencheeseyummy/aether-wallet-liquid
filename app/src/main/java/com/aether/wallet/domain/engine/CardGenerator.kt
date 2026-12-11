@@ -6,16 +6,21 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Generates Luhn-valid virtual Ghost Card PANs and TOTP-style rotating dynamic CVVs
- * that refresh every 5 minutes to defeat static card skimming and credential stuffing.
+ * Generates Luhn-valid virtual Ghost Card PANs (Visa/Mastercard IIN prefixes),
+ * validates user-linked bank/VCC card numbers, and computes TOTP-style rotating CVVs.
  */
 object CardGenerator {
 
     private val secureRandom = SecureRandom()
     private const val ROTATION_WINDOW_SECONDS = 300L // 5 minutes
 
-    fun generateLuhnPan(binPrefix: String = "539088"): String {
-        val digits = StringBuilder(binPrefix)
+    // Standard Visa & Mastercard format prefixes for local virtual simulation
+    const val VISA_VIRTUAL_BIN = "453201"
+    const val MASTERCARD_VIRTUAL_BIN = "542523"
+
+    fun generateLuhnPan(binPrefix: String = VISA_VIRTUAL_BIN): String {
+        val cleanBin = binPrefix.filter { it.isDigit() }.take(6).ifEmpty { VISA_VIRTUAL_BIN }
+        val digits = StringBuilder(cleanBin)
         while (digits.length < 15) {
             digits.append(secureRandom.nextInt(10))
         }
@@ -40,10 +45,23 @@ object CardGenerator {
 
     fun isValidLuhn(pan: String): Boolean {
         val clean = pan.filter { it.isDigit() }
-        if (clean.length < 13) return false
+        if (clean.length !in 13..19) return false
         val body = clean.dropLast(1)
         val expected = computeLuhnCheckDigit(body)
         return clean.last().digitToInt() == expected
+    }
+
+    fun detectNetwork(pan: String): String {
+        val clean = pan.filter { it.isDigit() }
+        if (clean.isEmpty()) return "CARD"
+        return when {
+            clean.startsWith("4") -> "VISA"
+            clean.take(2).toIntOrNull() in 51..55 -> "MASTERCARD"
+            clean.take(4).toIntOrNull() in 2221..2720 -> "MASTERCARD"
+            clean.startsWith("34") || clean.startsWith("37") -> "AMEX"
+            clean.take(4).toIntOrNull() in 3528..3589 -> "JCB"
+            else -> "VIRTUAL"
+        }
     }
 
     fun generateExpiry(yearsAhead: Int = 3): String {
@@ -81,7 +99,7 @@ object CardGenerator {
 
     fun formatPan(pan: String, masked: Boolean): String {
         val clean = pan.filter { it.isDigit() }
-        if (clean.length != 16) return pan
+        if (clean.length < 13) return pan
         return if (masked) {
             "••••  ••••  ••••  ${clean.takeLast(4)}"
         } else {
